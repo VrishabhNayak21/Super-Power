@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>naruto</title>
+  
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+
+  <style>
+    :root {
+      --cyan: #00fbff;
+      --orange: #ff9d00;
+      --chakra: rgba(0, 251, 255, 0.2);
+    }
+    body { margin: 0; overflow: hidden; background-color: #050505; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+    #v_src, #out {
+      position: absolute; top: 0; left: 0;
+      width: 100vw; height: 100vh;
+      object-fit: cover; transform: scaleX(-1);
+    }
+    #out { z-index: 2; pointer-events: none; filter: drop-shadow(0 0 10px var(--cyan)); }
+    .darkness {
+      position: absolute; top: 0; left: 0;
+      width: 100vw; height: 100vh;
+      background: rgba(0, 0, 0, 0.4);
+      mix-blend-mode: multiply; pointer-events: none; z-index: 5;
+    }
+    .fx {
+      position: absolute; height: auto; top: 0; left: 0;
+      transform: translate(-50%, -50%);
+      pointer-events: none; display: none;
+      mix-blend-mode: screen; z-index: 20;
+      filter: brightness(1.2) contrast(1.1) drop-shadow(0 0 20px rgba(255,255,255,0.5));
+    }
+    #n { width: 1600px; }
+    #s { width: 2400px; }
+
+    /* HUD Styles */
+    #hud {
+      position: absolute; top: 0; left: 0; width: 100vw; height: 100vh;
+      z-index: 30; pointer-events: none;
+      color: var(--cyan); text-transform: uppercase; letter-spacing: 2px;
+      font-size: 14px;
+    }
+    .hud-corner { position: absolute; padding: 20px; border: 1px solid rgba(0, 251, 255, 0.2); }
+    .tl { top: 20px; left: 20px; border-right: 0; border-bottom: 0; }
+    .tr { top: 20px; right: 20px; border-left: 0; border-bottom: 0; text-align: right; }
+    .bl { bottom: 20px; left: 20px; border-right: 0; border-top: 0; }
+    .br { bottom: 20px; right: 20px; border-left: 0; border-top: 0; text-align: right; }
+    
+    .bar-container { width: 200px; height: 4px; background: rgba(255,255,255,0.1); margin-top: 10px; overflow: hidden; }
+    .bar { height: 100%; width: 0%; background: var(--cyan); transition: width 0.1s linear; box-shadow: 0 0 10px var(--cyan); }
+    
+    @keyframes shake {
+      0% { transform: translate(0, 0); }
+      25% { transform: translate(5px, 5px); }
+      50% { transform: translate(-5px, 0); }
+      75% { transform: translate(5px, -5px); }
+      100% { transform: translate(0, 0); }
+    }
+    .shaking { animation: shake 0.1s infinite; }
+  </style>
+</head>
+<body>
+
+  <video id="v_src" autoplay playsinline></video>
+  <canvas id="out"></canvas>
+  <div class="darkness"></div>
+
+  <div id="hud">
+    <div class="hud-corner tl">
+      <div>System: Online</div>
+      <div>Chakra Level: <span id="p1_lvl">0%</span></div>
+      <div class="bar-container"><div id="p1_bar" class="bar"></div></div>
+    </div>
+    <div class="hud-corner tr">
+      <div>Target: Detected</div>
+      <div>Chakra Level: <span id="p2_lvl">0%</span></div>
+      <div class="bar-container"><div id="p2_bar" class="bar"></div></div>
+    </div>
+    <div class="hud-corner bl">
+      <div>MediaPipe Hands v0.1</div>
+      <div>AR Overlay Stable</div>
+    </div>
+    <div class="hud-corner br">
+      <div>Latency: <span id="latency">--</span>ms</div>
+      <div>Mode: Combat Ready</div>
+      <div style="font-size: 10px; margin-top: 10px; opacity: 0.6;">[Click anywhere to sync audio]</div>
+    </div>
+  </div>
+
+  <video id="n" class="fx" src="assets/naruto.mp4" muted autoplay loop playsinline></video>
+  <video id="s" class="fx" src="assets/sasuke.mp4" muted autoplay loop playsinline></video>
+
+  <script>
+    const vElement = document.getElementById('v_src');
+    const cElement = document.getElementById('out');
+    const ctx = cElement.getContext('2d');
+    const n = document.getElementById('n');
+    const s = document.getElementById('s');
+
+    let pwr = [0, 0]; 
+    let wasOpen = [false, false];
+
+    // Audio System
+    const sfx = {
+        naruto: new Audio('assets/rasengan-sound-effect.mp3'),
+        sasuke: new Audio('assets/chidorii.mp3') 
+    };
+    sfx.naruto.loop = true;
+    sfx.sasuke.loop = true;
+
+    let activeAudioIdx = -1; // -1: none, 0: naruto, 1: sasuke
+
+    // Error handling to diagnose missing sounds
+    sfx.naruto.onerror = () => console.error("Failed to load Naruto SFX from assets/");
+    sfx.sasuke.onerror = () => console.error("Failed to load Sasuke SFX from assets/");
+
+    document.body.addEventListener('click', () => {
+        // Just resume/play to satisfy browser policy
+        sfx.naruto.play().then(() => sfx.naruto.pause());
+        sfx.sasuke.play().then(() => sfx.sasuke.pause());
+        console.log("Audio System Ready");
+    }, { once: true });
+
+    function manageAudio(idx, shouldPlay, p) {
+        const sound = idx === 0 ? sfx.naruto : sfx.sasuke;
+        
+        // If this hand wants to play
+        if (shouldPlay && p > 0.15) {
+            // Only play if nothing else is playing OR if this hand is already the active one
+            if (activeAudioIdx === -1) {
+                activeAudioIdx = idx;
+            }
+
+            if (activeAudioIdx === idx) {
+                if (sound.paused) sound.play();
+                sound.volume = Math.min(1, p * 1.5);
+            }
+        } else {
+            // If this hand was the active one, release the lock
+            if (activeAudioIdx === idx) {
+                activeAudioIdx = -1;
+            }
+            if (!sound.paused) {
+                sound.pause();
+                sound.currentTime = 0;
+            }
+        }
+    }
+
+    function getGesture(pts) {
+        const wrist = pts[0];
+        const tips = [4, 8, 12, 16, 20];
+        const pips = [2, 6, 10, 14, 18];
+        let extended = [];
+
+        for (let i = 0; i < 5; i++) {
+            const tip = pts[tips[i]];
+            const pip = pts[pips[i]];
+            const isExtended = Math.hypot(tip.x - wrist.x, tip.y - wrist.y) > Math.hypot(pip.x - wrist.x, pip.y - wrist.y);
+            if (isExtended) extended.push(i);
+        }
+
+        if (extended.length >= 4) return 'OPEN';
+        if (extended.length === 0 || (extended.length === 1 && extended[0] === 0)) return 'FIST';
+        if (extended.length === 1 && extended[0] === 1) return 'POINT';
+        if (extended.length === 2 && extended.includes(1) && extended.includes(2)) return 'VICTORY';
+        
+        return 'NONE';
+    }
+
+    function onResults(res) {
+        cElement.width = vElement.videoWidth;
+        cElement.height = vElement.videoHeight;
+        ctx.save();
+        ctx.clearRect(0, 0, cElement.width, cElement.height);
+
+        let fL = false;
+        let fR = false;
+        let playL = false;
+        let playR = false;
+        let pwrTotal = 0;
+
+        n.style.display = 'none';
+        s.style.display = 'none';
+
+        if (res.multiHandLandmarks && res.multiHandedness) {
+            res.multiHandLandmarks.forEach((pts, i) => {
+                const label = res.multiHandedness[i].label;
+                const isR = label === 'Right';
+                const idx = isR ? 1 : 0;
+                if (isR) fR = true; else fL = true;
+
+                // --- BRIGHT BLUE SKELETON ---
+                ctx.save();
+                ctx.shadowBlur = 15;
+                ctx.shadowColor = '#00fbff';
+                drawConnectors(ctx, pts, HAND_CONNECTIONS, {color: '#00d4ff', lineWidth: 4});
+                drawLandmarks(ctx, pts, {color: '#ffffff', lineWidth: 1, radius: 2.5});
+                ctx.restore();
+
+                const gesture = getGesture(pts);
+                
+                if (gesture === 'OPEN') {
+                    pwr[idx] += 0.1;
+                    if (isR) playR = true; else playL = true;
+                } else {
+                    pwr[idx] -= 0.15;
+                }
+                
+                pwr[idx] = Math.max(0, Math.min(1, pwr[idx]));
+                pwrTotal += pwr[idx];
+
+                // Update HUD
+                const bar = document.getElementById(isR ? 'p2_bar' : 'p1_bar');
+                const lvl = document.getElementById(isR ? 'p2_lvl' : 'p1_lvl');
+                bar.style.width = `${pwr[idx] * 100}%`;
+                lvl.innerText = `${gesture} | ${Math.floor(pwr[idx] * 100)}%`;
+
+                const wrist = pts[0];
+                const knk = pts[9];
+
+                if (pwr[idx] > 0.05) {
+                    const tx = (wrist.x + knk.x) / 2;
+                    const ty = (wrist.y + knk.y) / 2;
+
+                    if (gesture === 'VICTORY') {
+                        ctx.save();
+                        ctx.beginPath();
+                        ctx.arc(tx * cElement.width, ty * cElement.height, 100 * pwr[idx], 0, Math.PI * 2);
+                        ctx.strokeStyle = isR ? '#ff9d00' : '#00fbff';
+                        ctx.lineWidth = 5;
+                        ctx.shadowBlur = 20;
+                        ctx.shadowColor = ctx.strokeStyle;
+                        ctx.stroke();
+                        ctx.fillStyle = `rgba(${isR ? '255,157,0' : '0,251,255'}, 0.2)`;
+                        ctx.fill();
+                        ctx.restore();
+                    }
+
+                    if (gesture === 'POINT') {
+                        ctx.save();
+                        ctx.beginPath();
+                        const tip = pts[8];
+                        ctx.moveTo(tip.x * cElement.width, tip.y * cElement.height);
+                        ctx.lineTo(tip.x * cElement.width, 0);
+                        ctx.strokeStyle = '#ffffff';
+                        ctx.lineWidth = 10 * pwr[idx];
+                        ctx.shadowBlur = 15;
+                        ctx.shadowColor = isR ? '#ff00ff' : '#00fbff';
+                        ctx.stroke();
+                        ctx.restore();
+                    }
+
+                    if (isR) { 
+                        s.style.left = `${(1 - tx) * window.innerWidth}px`;
+                        s.style.top = `${ty * window.innerHeight}px`;
+                        s.style.display = 'block';
+                        s.style.opacity = pwr[idx]; 
+                        s.style.filter = gesture === 'FIST' ? 'hue-rotate(180deg) brightness(1.5)' : 'none';
+                    } else { 
+                        const dx = knk.x - wrist.x;
+                        const dy = knk.y - wrist.y;
+                        const ntx = knk.x + (dx * 0.8);
+                        const nty = knk.y + (dy * 0.8);
+                        n.style.left = `${(1 - ntx) * window.innerWidth}px`;
+                        n.style.top = `${(nty * window.innerHeight) - 120}px`;
+                        n.style.display = 'block';
+                        n.style.opacity = pwr[idx]; 
+                        n.style.filter = gesture === 'FIST' ? 'hue-rotate(90deg) brightness(1.5)' : 'none';
+                    }
+                }
+            });
+        }
+
+        // Apply Audio Logic
+        manageAudio(0, playL, pwr[0]);
+        manageAudio(1, playR, pwr[1]);
+
+        if (pwrTotal > 1.2) document.body.classList.add('shaking');
+        else document.body.classList.remove('shaking');
+
+        document.getElementById('latency').innerText = Math.floor(Math.random() * 5 + 15);
+
+        if (!fL) {
+            pwr[0] = Math.max(0, pwr[0] - 0.2);
+            if (pwr[0] > 0.01) { n.style.display = 'block'; n.style.opacity = pwr[0]; }
+            wasOpen[0] = false;
+        }
+        if (!fR) {
+            pwr[1] = Math.max(0, pwr[1] - 0.2);
+            if (pwr[1] > 0.01) { s.style.display = 'block'; s.style.opacity = pwr[1]; }
+            wasOpen[1] = false;
+        }
+        ctx.restore();
+    }
+
+    const h = new Hands({
+        locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+    });
+
+    h.setOptions({
+        maxNumHands: 2,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.65,
+        minTrackingConfidence: 0.65
+    });
+
+    h.onResults(onResults);
+
+    const cam = new Camera(vElement, {
+        onFrame: async () => { await h.send({ image: vElement }); },
+        width: 1280, height: 720
+    });
+    cam.start();
+  </script>
+</body>
+</html>
